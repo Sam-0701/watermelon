@@ -7,6 +7,7 @@ name: Build & Test
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
 
@@ -60,9 +61,9 @@ jobs:
           fi
         continue-on-error: true
 
-  # Release job — only on tagged pushes
+  # Release job — only on tagged pushes (v*)
   release:
-    name: Create Release
+    name: Build & Publish Release
     needs: build-and-test
     runs-on: macos-15
     if: startsWith(github.ref, 'refs/tags/v')
@@ -79,17 +80,81 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      - name: Build Release
-        run: swift build -c release
+      # ── Build release binary ──────────────────────────────────
+      - name: Build Release Binary
+        run: swift build -c release -v
 
-      - name: Create Release Archive
+      # ── Assemble Watermelon.app bundle ────────────────────────
+      - name: Create .app Bundle
         run: |
-          mkdir -p release
-          cp -r .build/release/Watermelon release/
-          cd release && zip -r ../Watermelon-${{ github.ref_name }}.zip .
+          set -euo pipefail
 
+          APP="Watermelon.app"
+          CONTENTS="$APP/Contents"
+          MACOS="$CONTENTS/MacOS"
+          RESOURCES="$CONTENTS/Resources"
+
+          mkdir -p "$MACOS" "$RESOURCES"
+
+          # Copy the release binary
+          cp .build/release/Watermelon "$MACOS/Watermelon"
+          chmod +x "$MACOS/Watermelon"
+
+          # Copy Info.plist
+          cp Watermelon/Info.plist "$CONTENTS/Info.plist"
+
+          # Stamp the version from the git tag (e.g. v0.1.0 → 0.1.0)
+          VERSION="${GITHUB_REF_NAME#v}"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$CONTENTS/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" "$CONTENTS/Info.plist"
+
+          # Copy bundled resources (if any exist after swift build)
+          BUILT_RESOURCES=".build/release/Watermelon_Watermelon.bundle"
+          if [ -d "$BUILT_RESOURCES" ]; then
+            cp -R "$BUILT_RESOURCES" "$RESOURCES/"
+          fi
+
+          echo "✅ $APP assembled"
+          ls -lR "$APP"
+
+      # ── Code-sign ad-hoc (no Developer ID) ────────────────────
+      - name: Ad-hoc Code Sign
+        run: |
+          codesign --force --deep --sign - \
+            --entitlements Watermelon/Watermelon.entitlements \
+            --options runtime \
+            Watermelon.app
+          echo "✅ Ad-hoc signed"
+          codesign -dvv Watermelon.app
+
+      # ── Create .zip archive ───────────────────────────────────
+      - name: Create ZIP
+        run: |
+          ditto -c -k --keepParent Watermelon.app "Watermelon-${{ github.ref_name }}-macOS.zip"
+          echo "✅ ZIP created"
+          ls -lh "Watermelon-${{ github.ref_name }}-macOS.zip"
+
+      # ── Publish GitHub Release ────────────────────────────────
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: Watermelon-${{ github.ref_name }}.zip
+          files: Watermelon-${{ github.ref_name }}-macOS.zip
           generate_release_notes: true
+          body: |
+            ## 🍉 Watermelon ${{ github.ref_name }}
+
+            ### Download
+            Download `Watermelon-${{ github.ref_name }}-macOS.zip`, unzip, and drag `Watermelon.app` to `/Applications`.
+
+            ### First Launch (unsigned build)
+            This is an open-source project without a paid Apple Developer ID.
+            macOS Gatekeeper will block the first launch:
+
+            1. Right-click `Watermelon.app` → **Open**
+            2. Click **Open Anyway** in the dialog
+
+            See [Apple's support article](https://support.apple.com/en-us/HT202491) for details.
+
+            ### Requirements
+            - macOS 26 (Tahoe) or later
+            - Apple Silicon or Intel Mac
