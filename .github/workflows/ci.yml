@@ -114,6 +114,9 @@ jobs:
             cp -R "$BUILT_RESOURCES" "$RESOURCES/"
           fi
 
+          # Copy app icon
+          cp Watermelon/Resources/AppIcon.icns "$RESOURCES/AppIcon.icns"
+
           echo "✅ $APP assembled"
           ls -lR "$APP"
 
